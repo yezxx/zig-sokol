@@ -11479,8 +11479,11 @@ _SOKOL_PRIVATE void _sapp_android_cleanup(void) {
 _SOKOL_PRIVATE void _sapp_android_shutdown(void) {
     /* try to cleanup while we still have a surface and can call cleanup_cb() */
     _sapp_android_cleanup();
-    /* request exit */
+    /* Let Android start the Activity transition, then exit before a relaunch can
+       reuse the half-destroyed global _sapp state in this process. */
     ANativeActivity_finish(_sapp.android.activity);
+    usleep(200 * 1000);
+    exit(0);
 }
 
 _SOKOL_PRIVATE void _sapp_android_frame(double external_now) {
@@ -11777,13 +11780,16 @@ _SOKOL_PRIVATE void* _sapp_android_loop(void* arg) {
         if (_sapp_android_should_update()) {
             _sapp_android_frame(0.0);
         }
-
         /* process all events (or stop early if app is requested to quit) */
         bool process_events = true;
         while (process_events && !_sapp.android.is_thread_stopping) {
             const bool quit_pending = !quit_handled && (_sapp.quit_requested || _sapp.quit_ordered);
             const bool block_until_event = !_sapp.android.is_thread_stopping && !quit_pending && !_sapp_android_should_update();
             process_events = ALooper_pollOnce(block_until_event ? -1 : 0, NULL, NULL, NULL) == ALOOPER_POLL_CALLBACK;
+        }
+        if (_sapp.quit_ordered) {
+            _sapp_android_shutdown();
+            _sapp.android.is_thread_stopping = true;
         }
     }
 
@@ -11929,13 +11935,8 @@ _SOKOL_PRIVATE void _sapp_android_on_destroy(ANativeActivity* activity) {
     }
     pthread_mutex_unlock(&_sapp.android.pt.mutex);
 
-    /* clean up main thread */
-    pthread_cond_destroy(&_sapp.android.pt.cond);
-    pthread_mutex_destroy(&_sapp.android.pt.mutex);
-
-    close(_sapp.android.pt.read_from_main_fd);
-    close(_sapp.android.pt.write_from_main_fd);
-
+    /* Do not destroy synchronization primitives here; Android may still deliver
+       callbacks before exit() finishes the process. */
     _SAPP_INFO(ANDROID_NATIVE_ACTIVITY_DONE);
 
     /* this is a bit naughty, but causes a clean restart of the app (static globals are reset) */
