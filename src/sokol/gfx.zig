@@ -169,8 +169,8 @@
 //
 //     To start an 'offscreen render pass' into sokol-gfx image objects, populate
 //     the sg_pass.attachments nested struct with attachment view objects
-//     (1..4 color-attachment-views for to render into, a depth-stencil-attachment-view
-//     to provide the depth-stencil-buffer, and optionally 1..4 resolve-attachment-views
+//     (1..N color-attachment-views to render into, a depth-stencil-attachment-view
+//     to provide the depth-stencil-buffer, and optionally 1..N resolve-attachment-views
 //     for an MSAA-resolve operation:
 //
 //         sg_begin_pass(&(sg_pass){
@@ -182,7 +182,7 @@
 //             },
 //         });
 //
-//     To start a compute-pass, just set the .compute item to true:
+//     To start a compute-pass, just set the .compute field to true:
 //
 //         sg_begin_pass(&(sg_pass){ .compute = true });
 //
@@ -217,9 +217,8 @@
 //     indices in the currently bound index buffer. In case of non-indexed rendering
 //     base_element and num_elements specify vertices in the currently bound
 //     vertex-buffer(s). To perform instanced rendering, the rendering pipeline
-//     must be setup for instancing (see sg_pipeline_desc below), a separate vertex buffer
-//     containing per-instance data must be bound, and the num_instances parameter
-//     must be > 1.
+//     must be setup for instancing (see sg_pipeline_desc below) and the num_instances
+//     parameter must be > 1.
 //
 //     Alternatively, call:
 //
@@ -227,7 +226,7 @@
 //
 //     to provide a base-vertex and/or base-instance which allows to render
 //     from different sections of a vertex buffer without rebinding the
-//     vertex buffer with a different offset. Note that the `sg_draw_ex()`
+//     vertex buffer with a different offset. Note that `sg_draw_ex()`
 //     only has limited portability on OpenGL, check the sg_limits struct
 //     members .draw_base_vertex and .draw_base_instance for runtime support,
 //     those are generally true on non-GL-backends, and on GL the feature
@@ -303,10 +302,9 @@
 //     resource from unsealed into valid state. For more details see the
 //     doc section `ON POPULATING IMMUTABLE RESOURCES` below.
 //
-// --- to update the content of buffer and image resources:
-//
-//     For data that's written by the CPU and consumed by the GPU in the
-//     *same frame* and doesn't need to survive into the next frame, call:
+// --- to write 'transient' data from the CPU side that's 'consumed'
+//     in the same frame by the GPU side (e.g. the data doesn't need
+//     to survive into the next frame):
 //
 //         sg_write_buffer_transient(const sg_write_buffer_desc* desc);
 //         sg_write_image_transient(const sg_write_image_desc* desc);
@@ -316,36 +314,38 @@
 //     `.usage.write_transient = true` and cannot be pass attachments.
 //
 //     Multiple calls to the write-transient functions are allowed in a frame
-//     to incrementally populate the resource, but only until the resource is bound.
+//     to incrementally populate the resource, but only until the resource is bound
+//     or used as a copy source.
 //     After a resource has been used in a frame it cannot be written to until
 //     the next frame.
 //
 //     Expect that data written with the write-transient functions will not
-//     survive into the next frame, e.g. all data written by the CPU is expected
-//     to be 'consumed' by the GPU in the same frame. Trying to bind a write-transient
-//     buffer or image that hasn't been written to in the same frame is a validation
-//     layer error. Calling a write-transient function on a resource that isn't
-//     used for rendering in the same frame is allowed but pointless.
+//     survive into the next frame, e.g. all data written by the CPU is
+//     expected to be 'consumed' by the GPU in the same frame. Trying to bind a
+//     write-transient buffer or image that hasn't been written to in the same
+//     frame is a validation layer error. Calling a write-transient function on
+//     a resource that isn't used for rendering or compute in the same frame is
+//     allowed but pointless (because the written data will not persist).
 //
-//     For data that needs to persist across frames, call:
+// --- to copy data between resources, call one of the `sg_copy_*` funcs:
 //
-//         sg_update_buffer(sg_buffer buf, const sg_range* data)
-//         sg_update_image(sg_image img, const sg_image_data* data)
+//         sg_copy_buffer_to_buffer(const sg_copy_buffer_to_buffer_desc* desc);
+//         sg_copy_buffer_to_image(const sg_copy_buffer_to_image_desc* desc);
+//         sg_copy_image_to_image(const sg_copy_image_to_image_desc* desc);
 //
-//     Buffers and images to be updated must have been created with
-//     sg_buffer_desc.usage.dynamic_update.
+//     The source resource must have been created with usage .copy_src and
+//     the destination resource must have been created with usage .copy_dst.
 //
-//     Only one update per frame is allowed for buffer and image resources when
-//     using the sg_update_*() functions. The rationale is to have a simple
-//     protection from the CPU scribbling over data the GPU is currently
-//     using, or the CPU having to wait for the GPU
+//     There are a few backend-specific caveats, for more information see
+//     the section ON COPYING DATA BETWEEN RESOURCES.
 //
-//     Buffer and image updates can be partial, as long as a rendering
-//     operation only references the valid (updated) data in the
-//     buffer or image.
+// --- to write CPU-side data persistently into buffer and image resources,
+//     use a combination of sg_write_buffer_transient() into a 'staging buffer',
+//     followed by an sg_copy_* call to perform a copy from the staging
+//     buffer into the destination resource.
 //
-//     NOTE: the update functions will be replaced with more flexible
-//     'write-persistent' functions in the next resource API update!
+//     For more information on uploading data persistently into resources see
+//     the section ON UPLOADING PERSISTENT DATA INTO RESOURCES.
 //
 // --- to check at runtime for optional features, limits and pixelformat support,
 //     call:
@@ -362,7 +362,7 @@
 //
 // --- you can inspect the original sg_desc structure handed to sg_setup()
 //     by calling sg_query_desc(). This will return an sg_desc struct with
-//     the default values patched in instead of any zero-initialized values
+//     the default values patched in for any zero-initialized values
 //
 // --- you can get a desc struct matching the creation attributes of a
 //     specific resource object via:
@@ -429,25 +429,28 @@
 //
 //         sg_backend sg_query_backend(void)
 //
+// --- you can check if sokol_gfx.h is currently inside a pass, and what
+//     pass type via:
+//
+//         sg_pass_state sg_query_pass_state(void)
+//
 // --- call the following helper functions to compute the number of
 //     bytes in a texture row or surface for a specific pixel format.
 //     These functions might be helpful when preparing image data for consumption
 //     by sg_make_image() or the sg_write_image_*() functions:
 //
-//         int sg_query_row_pitch(sg_pixel_format fmt, int width, int int row_align_bytes);
+//         int sg_query_row_pitch(sg_pixel_format fmt, int width, int row_align_bytes);
 //         int sg_query_surface_pitch(sg_pixel_format fmt, int width, int height, int row_align_bytes);
 //
-//     Width and height are generally in number pixels, but note that 'row' has different meaning
+//     Width and height are generally in number of pixels, but note that 'row' has different meaning
 //     for uncompressed vs compressed pixel formats: for uncompressed formats, a row is identical
-//     with a single line if pixels, while in compressed formats, one row is a line of *compression blocks*.
+//     with a single line of pixels, while in compressed formats, one row is a line of *compression blocks*.
 //
 //     This is why calling sg_query_surface_pitch() for a compressed pixel format and height
 //     N, N+1, N+2, ... may return the same result.
 //
-//     The row_align_bytes parameter is for added flexibility. For image data that goes into
-//     the sg_make_image() or sg_update_image() this should generally be 1, because these
-//     functions take tightly packed image data as input no matter what alignment restrictions
-//     exist in the backend 3D APIs.
+//     The row_align_bytes parameter is for added flexibility. For tightly packed image
+//     this should generally be 1, otherwise the row pitch in bytes.
 //
 // ON INITIALIZATION:
 // ==================
@@ -463,8 +466,8 @@
 //             - the max overall size of uniform data that can be
 //               updated per frame, including a worst-case alignment
 //               per uniform update (this worst-case alignment is 256 bytes)
-//             - the max size of all dynamic resource updates (sg_update_buffer,
-//               sg_append_buffer and sg_update_image) per frame
+//             - the max size of all transient resource updates
+//               (sg_write_buffer/image_transient per frame
 //             - the max number of compute-dispatch calls in a compute pass
 //         Not all of those limit values are used by all backends, but it is
 //         good practice to provide them none-the-less.
@@ -808,7 +811,7 @@
 // storage images by running compute shader code on
 // the GPU. Updating storage resources with a compute shader will almost always
 // be more efficient than computing the same data on the CPU and then uploading
-// it via `sg_update_buffer()` or `sg_update_image()`.
+// it via `sg_write_buffer/image_transient()`.
 //
 // NOTE: compute passes are only supported on the following platforms and
 // backends:
@@ -926,7 +929,7 @@
 //       '#version 310 es' syntax (version 310 is required for storage buffer and
 //       compute shader support, but note that this is not supported on WebGL2)
 //     - for the D3D11 backend, shaders can be provided as source or binary
-//       blobs, the source code should be in HLSL4.0 (for compatibility with old
+//       blobs, the source code can be in HLSL4.0 (for compatibility with old
 //       low-end GPUs) or preferably in HLSL5.0 syntax, note that when
 //       shader source code is provided for the D3D11 backend, sokol-gfx will
 //       dynamically load 'd3dcompiler_47.dll'
@@ -1012,26 +1015,29 @@
 //             (in HLSL, readonly storage buffers and texture share the same bind space)
 //             - Metal/MSL: the texture bind slot N (`[[texture(N)]]`) where N is 0..31
 //             (the bind slot must not collide with storage image bindings on the same stage)
-//             - WebGPU/WGSL: the binding N in `@group(0) @binding(N)` where N is 0..127
+//             - WebGPU/WGSL: the binding N in `@group(1) @binding(N)` where N is 0..127
 //
 //     2. Storage buffer bindings with the following properties:
 //         - the shader stage of the storage buffer
 //         - a boolean 'readonly' flag, this is used for validation and hazard
-//         tracking in some 3D backends. Note that in render passes, only
-//         readonly storage buffer bindings are allowed. In compute passes, any
-//         read/write storage buffer binding is assumed to be written to by the
-//         compute shader.
+//         tracking in some 3D backends. Note that in render passes, read/write
+//         storage buffer bindings are only allowed in fragment shaders. Only
+//         use read/write storage buffer bindings when actually writing to the
+//         storage buffer in shaders, otherwise use readonly bindings.
 //         - a backend-specific bind slot:
 //             - D3D11/HLSL:
 //                 - for readonly storage buffer bindings: the texture register N
 //                 (`register(tN)`) where N is 0..31 (in HLSL, readonly storage
 //                 buffers and textures share the same bind space for
 //                 'shader resource views')
-//                 - for read/write storage buffer buffer bindings: the UAV register N
-//                 (`register(uN)`) where N is 0..31 (in HLSL, readwrite storage
-//                 buffers use their own bind space for 'unordered access views')
+//                 - for read/write storage buffer bindings in compute shaders:
+//                 the UAV register N (`register(uN)`) where N is 0..31
+//                 - for read/write storage buffer bindings in fragment shaders:
+//                 the UAV register N (`register(uN)`) where N must be offset
+//                 by the number of color attachments (e.g. for the normal
+//                 case of 1 color attachment, N must be 1..31)
 //             - Metal/MSL: the buffer bind slot N (`[[buffer(N)]]`) where N is 8..23
-//             - WebGPU/WGSL: the binding N in `@group(0) @binding(N)` where N is 0..127
+//             - WebGPU/WGSL: the binding N in `@group(1) @binding(N)` where N is 0..127
 //             - GL/GLSL: the buffer binding N in `layout(binding=N)`
 //               where N is 0..sg_limits.max_storage_buffer_bindings_per_stage
 //         - note that storage buffer bindings are not supported on all backends
@@ -1072,7 +1078,7 @@
 //     - a backend-specific bind slot:
 //         - D3D11/HLSL: the sampler register N (`register(sN)`) where N is 0..SG_MAX_SAMPLER_BINDINGS
 //         - Metal/MSL: the sampler bind slot N (`[[sampler(N)]]`) where N is 0..SG_MAX_SAMPLER_BINDINGS
-//         - WebGPU/WGSL: the binding N in `@group(0) @binding(N)` where N is 0..127
+//         - WebGPU/WGSL: the binding N in `@group(1) @binding(N)` where N is 0..127
 //
 // - An array of 'texture-sampler-pairs' used by the shader to sample textures,
 //   for D3D11, Metal and WebGPU this is used for validation purposes to check
@@ -1096,8 +1102,11 @@
 //     - D3D11/HLSL:
 //         - separate bindslot space per shader stage
 //         - uniform block bindings (as cbuffer): `register(b0..b7)`
-//         - texture- and readonly storage buffer bindings: `register(t0..t31)`
-//         - read/write storage buffer and storage image bindings: `register(u0..u31)`
+//         - texture- and readonly storage-buffer-bindings: `register(t0..t31)`
+//         - read/write storage-buffer- and storage-image-bindings in
+//           compute shaders: `register(u0..u31)`
+//         - read/write storage-buffer-bindings in fragment shaders: `register(uN..u31)`
+//           where N is >= the number of color attachments
 //         - samplers: `register(s0..s11)`
 //     - Metal/MSL:
 //         - separate bindslot space per shader stage
@@ -1336,15 +1345,9 @@
 // ```
 //
 // ```c
-// uint8_t mip0_data[] = { ... };
-// uint8_t mip1_data[] = { ... };
-// // ... more mip levels
+// uint8_t image_data[] = { ... };
 // const sg_image img = sg_make_image(&(sg_image_desc){
-//     .data.mip_levels = {
-//         [0] = SG_RANGE(mip0_data),
-//         [1] = SG_RANGE(mip1_data),
-//         // ...
-//     },
+//     .data = SG_RANGE(image_data),
 //     // ... more create options
 // });
 // ```
@@ -1356,8 +1359,7 @@
 // is:
 //
 // 1. Create the resource in resource state 'unsealed' via the write_unsealed
-//    usage flag (note that `desc.usage.write_unsealed = true` implies
-//    `desc.usage.immutable = true`).
+//    usage flag:
 //
 //     For buffers:
 //     ```c
@@ -1461,18 +1463,278 @@
 //     data, e.g. it's not possible to transition a resource back from
 //     'valid' to 'unsealed' resource state.
 //
+// ON COPYING DATA BETWEEN RESOURCES
+// =================================
+// NOTE: all `sg_copy_*` functions must be called outside passes!
+//
+// To copy data between buffers, call `sg_copy_buffer_to_buffer()`.
+//
+//     ```c
+//     sg_copy_buffer_to_buffer(&(sg_copy_buffer_to_buffer_desc){
+//         .src = {
+//             .buffer = src_buffer,
+//             .offset = src_offset_in_bytes,
+//         },
+//         .dst = {
+//             .buffer = dst_buffer,
+//             .offset = dst_offset_in_bytes,
+//         },
+//         .size = copy_size_in_bytes,
+//     });
+//     ```
+//
+// The source buffer must have been created with `.usage.copy_src = true`,
+// and the destination buffer with `.usage.copy_dst = true`:
+//
+//     ```c
+//     sg_buffer src_buf = sg_make_buffer(&(sg_buffer_desc){
+//         .usage = {
+//             .vertex_buffer = true,
+//             .copy_src = true,
+//         },
+//         .data = { ... },
+//     });
+//
+//     sg_buffer dst_buf = sg_make_buffer(&(sg_buffer_desc){
+//         .usage = {
+//             .vertex_buffer = true,
+//             .copy_dst = true,
+//         },
+//         .size = ...,
+//     });
+//     ```
+//
+// To copy data from a buffer into an image, call `sg_copy_buffer_to_image`:
+//
+//     ```c
+//     sg_copy_buffer_to_image(&(sg_copy_buffer_to_image_desc){
+//         // source buffer and image data layout
+//         .src = {
+//             .buffer = src_buf,
+//             .offset = offset_in_bytes,
+//             .bytes_per_row = ...,
+//             .bytes_per_slice = ...,
+//         },
+//         // destination image, miplevel and location
+//         .dst = {
+//             .image = dst_img,
+//             .mip_level = ...,
+//             .x = ...,
+//             .y = ...,
+//             .slice = ...,
+//         },
+//         // size of region to copy in pixels
+//         .size = {
+//             .width = ...,
+//             .height = ...,
+//             .num_slices = ...,
+//         },
+//     });
+//     ```
+//
+// To copy data between two images, call `sg_copy_image_to_image`:
+//
+//     ```c
+//     sg_copy_image_to_image(&(sg_copy_image_to_image_desc){
+//         .src = {
+//             .image = src_img,
+//             .mip_level = ...,
+//             .x = ...,
+//             .y = ...,
+//             .slice = ...,
+//         },
+//         .dst = {
+//             .image = dst_img,
+//             .mip_level = ...,
+//             .x = ...,
+//             .y = ...,
+//             .slice = ...,
+//         },
+//         .size = {
+//             .width = ...,
+//             .height = ...,
+//             .num_slices = ...,
+//         },
+//     });
+//     ```
+//
+// For detailed information on the parameter structs `sg_copy_buffer_to_buffer_desc`,
+// `sg_copy_buffer_to_image_desc` and `sg_copy_image_to_image_desc` (especially how
+// default values are populated), see the struct documentation headers.
+//
+// Copying between resources comes with a lot of caveats caused by backend 3D API
+// restrictions (alignments, valid resource types, etc...). These detailed
+// requirements are listed in the struct documentation below, but for portable
+// code you'll at least need to be aware of the following 'dynamic' restrictions
+// that only trigger a validation check on certain backends:
+//
+// - D3D11 does not support copying from D3D buffers into textures, this means
+//   that sg_copy_buffer_to_image() is restricted to staging buffers as source
+//   (created with .usage.staging_buffer) - e.g. on the D3D11 backend,
+//   sg_copy_buffer_to_image() is *only* useful for uploading CPU-side data into
+//   images. To check for this restriction at runtime, look at the feature flag
+//   `sg_features.copy_buffer_to_image_relaxed_buffer_type`.  When this is true,
+//   sg_copy_buffer_to_image() supports copying from regular non-staging buffer
+//   types, when false, only `.usage.staging_buffer` buffers are supported.
+// - WebGPU requires `sg_copy_buffer_to_image_desc.src.bytes_per_row` to be
+//   a multiple-of-256 when copying from a non-staging buffer (e.g. regular
+//   GPU buffers like storage buffers). To check for this restriction at runtime,
+//   look at the feature flag `sg_features.copy_buffer_to_image_relaxed_bytes_per_row`.
+//   When true, the multiple-of-256 bytes restriction does not apply for source
+//   buffers of any type. When false, the restriction applies for non-staging
+//   buffers.
+// - WebGL2 has a restriction that a copy into a buffer with `.usage.index_buffer`
+//   can only happen from a compatible source buffer which also must contain
+//   index data (e.g. the source buffer must have been created with either
+//   `.usage.index_buffer` or the special `.usage.staging_index_buffer`).
+//   This restriction is gated by the common feature flag
+//   `sg_features.separate_buffer_types` which also prevents 'multi-usage'
+//   buffers (like combined vertex- and index-buffers).
+// - Also on WebGL2 and for the same reason, attempting to copy from an
+//   index buffer into an image via `sg_copy_buffer_to_image` is prohibited
+// - On the Apple GL/GLES3 backends, when calling `sg_copy_buffer_to_image()`
+//   from a non-staging buffer, the source buffer offset is ignored because
+//   of a GL driver bug (which is unlikely to be fixed because
+//   GL on macOS is long deprecated), sokol_gfx.h will log a one-time message
+//   when the bug would be triggered. For copying from staging buffers, the
+//   offset works because of a special workaround in the sokol-gfx GL backend
+//   (staging buffers are actually heap memory allocations).
+// - On GL versions < 4.3 and GLES version < 3.2, copying from image to image
+//   is only possible when the pixel format is renderable.
+//
+//
+// ON UPLOADING PERSISTENT DATA INTO RESOURCES
+// ===========================================
+// To upload CPU-side data into buffers and images (for instance to manage
+// a dynamic texture atlas), first write the data into a 'staging buffer'
+// with a `sg_write_buffer_transient()` call, and then copy the data
+// into the destination resource via `sg_copy_buffer_to_buffer()` or
+// `sg_copy_buffer_to_image()`.
+//
+// Create the staging buffer with the usage flags `.staging_buffer`, `.write_transient`
+// and `.copy_src`, this is the same no matter if the destination is a buffer
+// or image:
+//
+//     ```c
+//     sg_buffer staging_buf = sg_make_buffer(&(sg_buffer_desc){
+//         .usage = {
+//             .staging_buffer = true,
+//             .write_transient = true,
+//             .copy_src = true,
+//         },
+//         .size = ...,
+//     });
+//     ```
+// The destination resource must be created with the additional usage flag
+// `.copy_dst`, e.g. for a destination buffer used as vertex buffer:
+//
+//     ```c
+//     sg_buffer dst_buf = sg_make_buffer(&(sg_buffer_desc){
+//         .usage = {
+//             .vertex_buffer = true,
+//             .copy_dst = true,
+//         },
+//         .size = ...,
+//     });
+//     ```
+//
+// ...now first write the data into the staging buffer via a regular
+// sg_write_buffer_transient() call:
+//
+//     ```c
+//     sg_write_buffer_transient(&(sg_write_buffer_desc){
+//         .src.data = { .ptr = ..., .size = ... },
+//         .dst.buffer = staging_buf,
+//     });
+//     ```
+//
+// You can do multiple sg_write_buffer_transient() calls to the same
+// buffer in a frame, but *only* until the first `sg_copy_*` call
+// in the same frame using this buffer as source.
+//
+// Next, *outside* a pass, call sg_copy_buffer_to_buffer to copy the
+// data from the transient staging buffer into the 'persistent' destination
+// buffer:
+//
+//     ```c
+//     sg_copy_buffer_to_buffer(&(sg_copy_buffer_to_buffer_desc){
+//         .src = {
+//             .buffer = staging_buf,
+//             .offset = ...,
+//         },
+//         .dst = {
+//             .buffer = dst_buf,
+//             .offset = ...,
+//         },
+//         .size = ...,
+//     });
+//     ```
+//
+// For images the process is similar: the destination image must be created
+// with `usage.copy_dst`:
+//
+//     ```c
+//     sg_image dst_img = sg_make_image(&(sg_image_desc){
+//         .usage = {
+//             .copy_dst = true,
+//         },
+//         .width = ...,
+//         .height = ...,
+//         .pixel_format = ...,
+//     });
+//     ```
+//
+// ...then copy a pixel region from the source buffer into the destination
+// image (note that you probably want to provide explicit bytes_per_row and
+// bytes_per_slice values for the source data instead of relying on sokol-gfx
+// filling in the defaults because the default values assume that the entire
+// mip level is copied):
+//
+//     ```c
+//     sg_copy_buffer_to_image(&(sg_copy_buffer_to_image_desc){
+//         // source buffer and image data layout
+//         .src = {
+//             .buffer = staging_buf,
+//             .offset = offset_in_bytes,
+//             .bytes_per_row = ...,
+//             .bytes_per_slice = ...,
+//         },
+//         // destination image, miplevel and location
+//         .dst = {
+//             .image = dst_img,
+//             .mip_level = ...,
+//             .x = ...,
+//             .y = ...,
+//             .slice = ...,
+//         },
+//         // size of region to copy in pixels
+//         .size = {
+//             .width = ...,
+//             .height = ...,
+//             .num_slices = ...,
+//         },
+//     });
+//     ```
+//
+// Alternatively uploading data persistently into images can also
+// be performed via a combination of `sg_write_image_transient()` followed
+// by a `sg_copy_image_to_image()` call. Uploading through a staging
+// buffer is recommended though because it is more flexible and may
+// be more efficient on some backend 3D APIs.
+//
 //
 // ON STORAGE BUFFERS
 // ==================
-// The two main purpose of storage buffers are:
+// The two main purposes of storage buffers are:
 //
-//     - to be populated by compute shaders with dynamically generated data
+//     - to be populated by compute or fragment shaders with dynamically
+//       generated data
 //     - for providing random-access data to all shader stages
 //
-// Storage buffers can be used to pass large amounts of random access structured
+// Storage buffers can be used to pass large amounts of random-access structured
 // data from the CPU side to the shaders. They are similar to data textures, but are
 // more convenient to use both on the CPU and shader side since they can be accessed
-// in shaders as as a 1-dimensional array of struct items.
+// in shaders as a 1-dimensional array of struct items.
 //
 // Storage buffers are *NOT* supported on the following platform/backend combos:
 //
@@ -1481,9 +1743,9 @@
 //
 // To use storage buffers, the following steps are required:
 //
-//     - write a shader which uses storage buffers (vertex- and fragment-shaders
-//       can only read from storage buffers, while compute-shaders can both read
-//       and write storage buffers)
+//     - write a shader which uses storage buffers (vertex-shaders can only
+//       read from storage buffers, while compute- and fragment-shaders can both
+//       read and write storage buffers)
 //     - create one or more storage buffers via sg_make_buffer() with the
 //       `.usage.storage_buffer = true`
 //     - when creating a shader via sg_make_shader(), populate the sg_shader_desc
@@ -1492,7 +1754,7 @@
 //         - which storage buffer bind slots on the vertex-, fragment- or compute-stage
 //           are occupied
 //         - whether the storage buffer on that bind slot is readonly (readonly
-//           bindings are required for vertex- and fragment-shaders, and in compute
+//           bindings are required for vertex-shaders, and in fragment- and compute-
 //           shaders the readonly flag is used to control hazard tracking in some
 //           3D backends)
 //
@@ -1520,6 +1782,9 @@
 // - the Compute Boids sample ported to sokol-gfx:
 //     - C code: https://github.com/floooh/sokol-samples/blob/master/sapp/computeboids-sapp.c
 //     - shader: https://github.com/floooh/sokol-samples/blob/master/sapp/computeboids-sapp.glsl
+// - writing to a storage buffer from a fragment shader:
+//     - C code: https://github.com/floooh/sokol-samples/blob/master/sapp/histogram-sapp.c
+//     - shader: https://github.com/floooh/sokol-samples/blob/master/sapp/histogram-sapp.glsl
 //
 // ...also see the following backend-specific vertex pulling samples (those also don't use sokol-shdc):
 //
@@ -1564,9 +1829,9 @@
 //     @end
 //     ```
 //
-// In a compute shader you can read and write the same item in the same
+// In a compute (or fragment) shader you can read and write the same item in the same
 // storage buffer (but you'll have to be careful for random access since
-// many threads of the same compute function run in parallel):
+// many threads of the same shader function run in parallel):
 //
 //     @cs
 //     struct sb_item {
@@ -1585,6 +1850,17 @@
 //     }
 //     @end
 //
+// When writing to storage buffers in fragment shaders, the following additional
+// restrictions apply:
+//
+// A storage buffer that's written to in a fragment shader cannot be used
+// in another role in the same render pass, e.g. as vertex- or index-buffer,
+// or bound as a readonly storage buffer. This means that writing to a storage
+// buffer in one draw call, and then reading the results back in another draw
+// call must happen in separate render passes (in compute passes this restriction
+// does not apply, you can mix read/write and readonly access to the same resource
+// in compute passes, but not in render passes).
+//
 // Backend-specific storage-buffer caveats (not relevant when using sokol-shdc):
 //
 //     D3D11:
@@ -1595,9 +1871,14 @@
 //         - ...or RWByteAddressBuffer for read/write access:
 //           (https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-object-rwbyteaddressbuffer)
 //         - readonly-storage buffers and textures are both bound as 'shader-resource-view' and
-//           share the same bind slots (declared as `register(tN)` in HLSL), where N must be in the range 0..23)
-//         - read/write storage buffers and storage images are bound as 'unordered-access-view'
-//           (declared as `register(uN)` in HLSL where N is in the range 0..11)
+//           share the same bind slots (declared as `register(tN)` in HLSL, where N must be in the range 0..31)
+//         - read/write storage buffers and storage images in compute shaders are bound as 'unordered-access-view'
+//           (declared as `register(uN)` in HLSL where N is in the range 0..31 on Feature Level 11.1
+//           devices and 0..7 on Feature Level 11.0 devices)
+//         - read/write storage buffers in fragment shaders are also bound as 'unordered-access-view'
+//           (declared as `register(uN)` in HLSL where N must not collide with color attachment
+//           'bind slots', e.g. when the fragment shader uses 4 color attachments, the UAV bind slots
+//           must start at 4: `register(u4..u31)`)
 //
 //     Metal:
 //         - in Metal there is no internal difference between vertex-, uniform- and
@@ -1622,7 +1903,7 @@
 //         - in WGSL, textures, samplers and storage buffers all use a shared
 //           bindspace across all shader stages on bindgroup 1:
 //
-//           `@group(1) @binding(0..127)
+//           `@group(1) @binding(0..127)`
 //
 // ON STORAGE IMAGES:
 // ==================
@@ -1631,7 +1912,6 @@
 //
 //     sg_image storage_image = sg_make_image(&(sg_image_desc){
 //         .usage.storage_image = true,
-//         },
 //         .width = ...,
 //         .height = ...,
 //         .pixel_format = ...,
@@ -2182,7 +2462,6 @@ pub const num_inflight_frames = 2;
 pub const max_color_attachments = 8;
 pub const max_uniformblock_members = 16;
 pub const max_vertex_attributes = 16;
-pub const max_mipmaps = 16;
 pub const max_vertexbuffer_bindslots = 8;
 pub const max_uniformblock_bindslots = 8;
 pub const max_view_bindslots = 32;
@@ -2359,6 +2638,9 @@ pub const Features = extern struct {
     draw_base_instance: bool = false,
     dual_source_blending: bool = false,
     vertexformat_int10_n2: bool = false,
+    copy_buffer_to_image_relaxed_buffer_type: bool = false,
+    copy_buffer_to_image_relaxed_bytes_per_row: bool = false,
+    copy_image_to_image_relaxed_pixel_format: bool = false,
     gl_texture_views: bool = false,
 };
 
@@ -3128,6 +3410,16 @@ pub const Pass = extern struct {
     _end_canary: u32 = 0,
 };
 
+/// sg_pass_state
+///
+/// Result of sg_query_pass_state().
+pub const PassState = enum(i32) {
+    NONE,
+    RENDER,
+    COMPUTE,
+    NUM,
+};
+
 /// sg_bindings
 ///
 /// The sg_bindings structure defines the resource bindings for
@@ -3233,9 +3525,15 @@ pub const Bindings = extern struct {
 /// .storage_buffer (default: false)
 ///     the buffer will be bound as storage buffer via storage-buffer-view
 ///     in sg_bindings.views[]
-/// .immutable (default: true)
-///     the buffer content will never be updated from the CPU side while
-///     in 'valid' resource state (but may be written to by a compute shader)
+/// .staging_buffer (default: false)
+///     the buffer cannot be bound as rendering or compute resource and
+///     can only be used as copy source, used together with .write_transient
+///     for uploading CPU data into GPU buffers or images via a combination
+///     of `sg_write_buffer_transient()` followed by `sg_copy_buffer_to_buffer()`
+///     or `sg_copy_buffer_to_image()`
+/// .staging_index_buffer (default: false)
+///     special staging buffer type for WebGL2 for copying data into index
+///     buffers (in WebGL2 such copies are only allowed between index buffers)
 /// .write_unsealed (default: false)
 ///     when true, creates an immutable buffer in 'unsealed' resource state,
 ///     unsealed buffers can be populated with data by one or multiple
@@ -3248,18 +3546,21 @@ pub const Bindings = extern struct {
 ///     scenarios where data that's written from the CPU side is consumed in the
 ///     same frame by the GPU-side and doesn't need to survive into the next
 ///     frame
-/// .dynamic_update (default: false)
-///     the buffer content will be infrequently updated from the CPU side
-///     NOTE: dynamic_update is deprecated and will be replaced with a
-///     .write_persistent flag in one of the next updates
+/// .copy_src (default: false)
+///     the buffer is used as source in a sg_copy_buffer_to_buffer()
+///     or sg_copy_buffer_to_image() call
+/// .copy_dst (default: false)
+///     the buffer is used as destination in an sg_copy_buffer_to_buffer() call
 pub const BufferUsage = extern struct {
     vertex_buffer: bool = false,
     index_buffer: bool = false,
     storage_buffer: bool = false,
-    immutable: bool = false,
+    staging_buffer: bool = false,
+    staging_index_buffer: bool = false,
     write_unsealed: bool = false,
     write_transient: bool = false,
-    dynamic_update: bool = false,
+    copy_src: bool = false,
+    copy_dst: bool = false,
 };
 
 /// sg_buffer_desc
@@ -3269,9 +3570,9 @@ pub const BufferUsage = extern struct {
 /// The default configuration is:
 ///
 /// .size:      0       (*must* be >0 for buffers without data)
-/// .usage      { .vertex_buffer = true, .immutable = true }
-/// .data.ptr   0       (*must* be valid for immutable buffers without storage buffer usage)
-/// .data.size  0       (*must* be > 0 for immutable buffers without storage buffer usage)
+/// .usage      { .vertex_buffer = true }
+/// .data.ptr   0
+/// .data.size  0
 /// .label      0       (optional string label)
 ///
 /// For immutable buffers which are initialized with initial data,
@@ -3284,9 +3585,6 @@ pub const BufferUsage = extern struct {
 /// You can also set both size values, but both size values must
 /// be identical.
 ///
-/// NOTE: Immutable buffers that are neither storage-buffers or have
-/// write-unsealed usage *must* be created with initial data.
-///
 /// NOTE: Buffers without initial data will have undefined content, e.g.
 /// do *not* expect the buffer to be zero-initialized!
 ///
@@ -3295,20 +3593,15 @@ pub const BufferUsage = extern struct {
 /// The following struct members allow to inject your own GL, Metal
 /// or D3D11 buffers into sokol_gfx:
 ///
-/// .gl_buffers[SG_NUM_INFLIGHT_FRAMES]
-/// .mtl_buffers[SG_NUM_INFLIGHT_FRAMES]
+/// .gl_buffer
+/// .mtl_buffer
 /// .d3d11_buffer
 /// .wgpu_buffer
 ///
 /// You must still provide all other struct items except the .data item, and
 /// these must match the creation parameters of the native buffers you provide.
-/// For sg_buffer_desc.usage.immutable buffers, only provide a single native
-/// 3D-API buffer, otherwise you need to provide SG_NUM_INFLIGHT_FRAMES buffers
-/// (only for GL and Metal, not D3D11 or WebGPU). Providing multiple buffers for GL and
-/// Metal is necessary because sokol_gfx will rotate through them when calling
-/// sg_update_buffer() to prevent lock-stalls.
 ///
-/// Note that it is expected that immutable injected buffer have already been
+/// Note that it is expected that injected buffer have already been
 /// initialized with content, and the .content member must be 0!
 ///
 /// Also you need to call sg_reset_state_cache() after calling native 3D-API
@@ -3319,8 +3612,8 @@ pub const BufferDesc = extern struct {
     usage: BufferUsage = .{},
     data: Range = .{},
     label: [*c]const u8 = null,
-    gl_buffers: [2]u32 = @splat(0),
-    mtl_buffers: [2]?*const anyopaque = @splat(null),
+    gl_buffer: u32 = 0,
+    mtl_buffer: ?*const anyopaque = null,
     d3d11_buffer: ?*const anyopaque = null,
     wgpu_buffer: ?*const anyopaque = null,
     _end_canary: u32 = 0,
@@ -3334,7 +3627,7 @@ pub const BufferDesc = extern struct {
 ///     the image can be used as parent resource of a storage-image-view,
 ///     which allows compute shaders to write to the image in a compute
 ///     pass (for read-only access in compute shaders bind the image
-///     via a texture view instead
+///     via a texture view instead)
 /// .color_attachment (default: false)
 ///     the image can be used as parent resource of a color-attachment-view,
 ///     which is then passed into sg_begin_pass via sg_pass.attachments.colors[]
@@ -3347,9 +3640,6 @@ pub const BufferDesc = extern struct {
 ///     the image can be used as parent resource of a depth-stencil-attachmnet-view
 ///     which is then passes into sg_begin_pass via sg_pass.attachments.depth_stencil
 ///     as depth-stencil-buffer
-/// .immutable (default: true)
-///     the image content cannot be updated from the CPU side
-///     (but may be updated by the GPU in a render- or compute-pass)
 /// .write_unsealed (default: false)
 ///     when true, creates an immutable image in 'unsealed' resource state,
 ///     unsealed images can be populated with data by one or multiple
@@ -3362,10 +3652,12 @@ pub const BufferDesc = extern struct {
 ///     scenarios where data that's written from the CPU side is consumed in the
 ///     same frame by the GPU-side and doesn't need to survive into the next
 ///     frame
-/// .dynamic_update (default: false)
-///     the image content is updated infrequently by the CPU via sg_update_image()
-///     NOTE: dynamic_update is deprecated and will be replaced with a
-///     .write_persistent flag in one of the next updates
+/// .copy_src (default: false)
+///     the image is going to be used as source in an `sg_copy_image_to_image()`
+///     call
+/// .copy_dst (default: false)
+///     the image is going to be used as destination in an `sg_copy_buffer_to_image()`
+///     or `sg_copy_image_to_image()` call
 ///
 /// Note that creating a texture view from the image to be used for
 /// texture-sampling in vertex-, fragment- or compute-shaders
@@ -3375,10 +3667,10 @@ pub const ImageUsage = extern struct {
     color_attachment: bool = false,
     resolve_attachment: bool = false,
     depth_stencil_attachment: bool = false,
-    immutable: bool = false,
     write_unsealed: bool = false,
     write_transient: bool = false,
-    dynamic_update: bool = false,
+    copy_src: bool = false,
+    copy_dst: bool = false,
 };
 
 /// sg_view_type
@@ -3392,41 +3684,6 @@ pub const ViewType = enum(i32) {
     COLORATTACHMENT,
     RESOLVEATTACHMENT,
     DEPTHSTENCILATTACHMENT,
-};
-
-/// sg_image_data
-///
-/// Defines the content of an image through an array of sg_range structs, each
-/// range pointing to the pixel data for one mip-level. For array-, cubemap- and
-/// 3D-images each mip-level contains all slice-surfaces for that mip-level in a
-/// single tightly packed memory block.
-///
-/// The size of a single surface in a mip-level for a regular 2D texture
-/// can be computed via:
-///
-///     sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
-///
-/// For array- and 3d-images the size of a single miplevel is:
-///
-///     num_slices * sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
-///
-/// For cubemap-images the size of a single mip-level is:
-///
-///     6 * sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
-///
-/// The order of cubemap-faces is in a mip-level data chunk is:
-///
-///     [0] => +X
-///     [1] => -X
-///     [2] => +Y
-///     [3] => -Y
-///     [4] => +Z
-///     [5] => -Z
-///
-/// NOTE: for more flexible resource initialization of immutable images
-/// also consider the sg_write_image_unsealed() function!
-pub const ImageData = extern struct {
-    mip_levels: [16]Range = @splat(.{}),
 };
 
 /// sg_image_extent
@@ -3522,10 +3779,28 @@ pub const WriteImageDesc = extern struct {
 ///
 /// Describes the source or destination location in a buffer.
 ///
-/// NOTE: .offset must be 4-byte aligned (ensured by the validation layer)
+/// Caveats:
+///     - .offset must be 4-byte aligned (ensured by the validation layer)
 pub const BufferLocation = extern struct {
     buffer: Buffer = .{},
     offset: usize = 0,
+};
+
+/// sg_buffer_image_location
+///
+/// A buffer location for image data with row- and surface-pitch.
+///
+/// Caveats (all checked by the validation layer):
+///     - .offset must be a multiple of the destination image pixel- or
+///       compression-block size
+///     - .bytes_per_row must be a multiple of the destination image's
+///       per-pixel or per-compression-block size
+///     - .bytes_per_slice must be a multiple of .bytes_per_row
+pub const BufferImageLocation = extern struct {
+    buffer: Buffer = .{},
+    offset: usize = 0,
+    bytes_per_row: i32 = 0,
+    bytes_per_slice: i32 = 0,
 };
 
 /// sg_write_buffer_source
@@ -3561,6 +3836,158 @@ pub const WriteBufferDesc = extern struct {
     size: usize = 0,
 };
 
+/// sg_copy_buffer_to_buffer_desc
+///
+/// Describes a buffer-to-buffer copy operation via sg_copy_buffer_to_buffer()
+///
+/// .src
+///     .buffer     the source buffer
+///     .offset     byte offset into the source buffer
+/// .dst
+///     .buffer     the destination buffer
+///     .offset     byte offset into the destination buffer
+/// .size           number of bytes to copy (must be > 0)
+///
+/// Caveats (all checked by the validation layer):
+///     - sg_copy_buffer_to_buffer() must be called outside a pass
+///     - the source buffer must have been created with .usage.copy_src
+///     - the destination buffer must have been created with .usage.copy_dst
+///     - the source and destination buffer cannot be identical
+///     - src and dst offset must be 4-byte aligned
+///     - WebGL2 specific: when copying into an index buffer, the source
+///       buffer must have been created with .usage.index_buffer or
+///       .usage.staging_index_buffer (this requirement can be checked
+///       via `sg_query_features().separate_buffer_types`)
+pub const CopyBufferToBufferDesc = extern struct {
+    src: BufferLocation = .{},
+    dst: BufferLocation = .{},
+    size: usize = 0,
+};
+
+/// sg_copy_buffer_to_image_desc
+///
+/// Describes a buffer-to-image copy operation via sg_copy_buffer_to_image():
+///
+/// .src
+///     .buffer             the source buffer
+///     .offset             offset into the buffer
+///     .bytes_per_row      row pitch in bytes of the source data (default: see below)
+///     .bytes_per_slice    slice pitch in bytes of the source data (default: see below)
+/// .dst
+///     .image              the destination image
+///     .mip_level          the mip level to copy to
+///     .x, .y              destination [x,y] coordinate
+///     .slice              destination array or 3d slice
+/// .size
+///     .width              copy region width in pixels
+///     .height             copy region height in pixels
+///     .num_slices         number of array or 3d slices to copy
+///
+/// Note on default values:
+///
+///     The default values are the same as sg_write_image_desc, which may
+///     be a bit unintuitive for a copy operation. TL;DR: the defaults
+///     are for copying a whole, tightly packed mip level into the
+///     destination image:
+///
+///     .src.bytes_per_row
+///         Default is the row pitch of the selected destination image miplevel
+///         (e.g. *not* computed from the copy-width)
+///     .src.bytes_per_slice
+///         Likewise, the default is the slice pitch of the destination image
+///         mip level (e.g. *not* computed from the copy width and height)
+///     .size
+///         The size default is the 'rest after offset' for the destination mip
+///         level, e.g.:
+///             .size.width = mip_width - .dst.x
+///             .size.height = mip_height - .dst.y
+///             .size.num_slices = mip_depth_or_slices - .dst.slice
+///
+/// Caveats (all checked by the validation layer or via logged errors and warnings):
+///     - sg_copy_buffer_to_image() must be called outside a pass
+///     - for compressed image formats, .size.width and .size.height must be
+///       a multiple of the compression block size or fall on the mip level
+///       width / height
+///     - the source buffer must have been created with .usage.copy_src
+///     - the destination image must have been created with .usage.copy_dst
+///     - the source buffer type cannot be .usage.staging_index_buffer
+///     - the source buffer type cannot be .usage.index_buffer when
+///       `sg_query_features().separate_buffer_types` is true (this is a
+///        WebGL2 restriction)
+///     - only .usage.staging_buffer sources are allowed when
+///       `sg_query_features().copy_buffer_to_image_relaxed_buffer_type` is false
+///       (this is a D3D11 restriction)
+///     - when copying from a *non-staging buffer*, .src.bytes_per_row must be a
+///       multiple of 256 when `sg_query_features().copy_buffer_to_image_relaxed_bytes_per_row`
+///       is false (this is a WebGPU restriction)
+///     - 'fuzzy' GL restriction (this is not currently enforced by the validation layer):
+///       when copying into compressed textures, the source data must be tightly packed
+///       (e.g. .src.bytes_per_row and .src.bytes_per_slice will be ignored)
+///     - On the Apple GL/GLES3 backends, when calling `sg_copy_buffer_to_image()`
+///       from a non-staging buffer, the source buffer offset is ignored because
+///       of a GL driver bug (which is unlikely to be fixed because
+///       GL on macOS is long deprecated), sokol_gfx.h will log a one-time message
+///       when the bug would be triggered. For copying from staging buffers, the
+///       offset works because of a special workaround in the sokol-gfx GL backend
+///       (staging buffers are actually heap memory allocations).
+pub const CopyBufferToImageDesc = extern struct {
+    src: BufferImageLocation = .{},
+    dst: ImageLocation = .{},
+    size: ImageExtent = .{},
+};
+
+/// sg_copy_image_to_image_desc
+///
+/// Describes an image-to-image copy operation via sg_copy_image_to_image().
+///
+/// .src
+///     .image          the source image
+///     .mip_level      the source mip level
+///     .x, .y          the source x,y location
+///     .slice          the array or 3d slice
+/// .dst
+///     .image          the destination image
+///     .mip_level      the destination mip level
+///     .x, .y          the destination x,y location
+///     .slice          the array or 3d slice
+/// .size
+///     .width          copy region width in pixels
+///     .height         copy region height in pixels
+///     .num_slices     number of array or 3d slices to copy
+///
+/// Note on default values:
+///
+///     .size
+///         The size default is the 'rest after offset' for the source mip
+///         level, e.g.:
+///             .size.width = src_mip_width - .src.x
+///             .size.height = src_mip_height - .src.y
+///             .size.num_slices = src_mip_depth_or_slices - .src.slice
+///
+/// Caveats (all checked by the validation layer):
+///     - sg_copy_image_to_image() must be called outside a pass
+///     - for compressed image formats, .size.width and .size.height must be
+///       a multiple of the compression block size or fall on the mip level
+///       width / height
+///     - the source and destination image must not be the same
+///     - the source image must have been created with .usage.copy_src
+///     - the destination image must have been created with .usage.copy_dst
+///     - the source and destination image pixel format must be identical
+///     - copying between 3D images and non-3D-images is not allowed
+///     - copying between multi-sampled images is not allowed
+///     - copying into pass attachments is not allowed (from pass attachments
+///       is fine)
+///     - when sg_features.copy_image_to_image_relaxed_pixel_format is false, the
+///       pixel format must be renderable (this restriction applies to GL < 4.3
+///       and GLES < 3.2, e.g. also on WebGL2)
+///     - when copying between depth- or depth-stencil-images, only
+///       entire mip levels can be copied
+pub const CopyImageToImageDesc = extern struct {
+    src: ImageLocation = .{},
+    dst: ImageLocation = .{},
+    size: ImageExtent = .{},
+};
+
 /// sg_image_desc
 ///
 /// Creation parameters for sg_image objects, used in the sg_make_image() call.
@@ -3568,14 +3995,14 @@ pub const WriteBufferDesc = extern struct {
 /// The default configuration is:
 ///
 /// .type               SG_IMAGETYPE_2D
-/// .usage              .immutable = true
+/// .usage              all false (implies usage as regular texture)
 /// .width              0 (must be set to >0)
 /// .height             0 (must be set to >0)
 /// .num_slices         1 (3D textures: depth; array textures: number of layers)
 /// .num_mipmaps        1
 /// .pixel_format       SG_PIXELFORMAT_RGBA8 for textures, or sg_desc.environment.defaults.color_format for render targets
 /// .sample_count       1 for textures, or sg_desc.environment.defaults.sample_count for render targets
-/// .data               an sg_image_data struct to define the initial content
+/// .data               optional ptr/size pair with complete and tightly packed initial data
 /// .label              0 (optional string label for trace hooks)
 ///
 /// Q: Why is the default sample_count for render targets identical with the
@@ -3589,22 +4016,50 @@ pub const WriteBufferDesc = extern struct {
 ///
 /// NOTE:
 ///
-/// Regular images used as texture binding with usage.immutable must be fully
-/// initialized by providing a valid .data member which points to initialization
-/// data.
+/// When initial data is provided via sg_image_desc.data, it must be the complete
+/// and tightly packed data for all mip levels and slices in one continuous block
+/// of memory. For a more flexible initialization of the initial image content,
+/// use sg_write_image_unsealed() instead.
 ///
-/// Images with usage.*_attachment or usage.storage_image must
-/// *not* be created with initial content. Be aware that the initial
-/// content of pass attachment and storage images is undefined
-/// (not guaranteed to be zeroed).
+/// The size of a single surface in a mip-level for a regular 2D texture
+/// can be computed via:
+///
+///     sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
+///
+/// For array-images the size of a single miplevel is:
+///
+///     num_slices * sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
+///
+/// For 3d-images the size of a single miplevel is:
+///
+///     max(1, num_slices >> mip_level) * sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
+///
+/// For cubemap-images the size of a single mip-level is:
+///
+///     6 * sg_query_surface_pitch(pixel_format, mip_width, mip_height, 1);
+///
+/// The order of cubemap-faces is in a mip-level data chunk is:
+///
+///     [0] => +X
+///     [1] => -X
+///     [2] => +Y
+///     [3] => -Y
+///     [4] => +Z
+///     [5] => -Z
+///
+///
+/// Images with usage.*_attachment must *not* be created with initial content.
+/// Be aware that the initial content of pass attachments and storage images
+/// without initial data is undefined (not guaranteed to be zeroed).
 ///
 /// ADVANCED TOPIC: Injecting native 3D-API textures:
 ///
 /// The following struct members allow to inject your own GL, Metal or D3D11
 /// textures into sokol_gfx:
 ///
-/// .gl_textures[SG_NUM_INFLIGHT_FRAMES]
-/// .mtl_textures[SG_NUM_INFLIGHT_FRAMES]
+/// .gl_texture
+/// .gl_texture_target
+/// .mtl_texture
 /// .d3d11_texture
 /// .wgpu_texture
 ///
@@ -3624,11 +4079,11 @@ pub const ImageDesc = extern struct {
     num_mipmaps: i32 = 0,
     pixel_format: PixelFormat = .DEFAULT,
     sample_count: i32 = 0,
-    data: ImageData = .{},
+    data: Range = .{},
     label: [*c]const u8 = null,
-    gl_textures: [2]u32 = @splat(0),
+    gl_texture: u32 = 0,
     gl_texture_target: u32 = 0,
-    mtl_textures: [2]?*const anyopaque = @splat(null),
+    mtl_texture: ?*const anyopaque = null,
     d3d11_texture: ?*const anyopaque = null,
     wgpu_texture: ?*const anyopaque = null,
     _end_canary: u32 = 0,
@@ -3745,11 +4200,14 @@ pub const SamplerDesc = extern struct {
 ///
 /// - storage-buffer bindings must provide the following information:
 ///     - the shader stage the storage buffer appears in (SG_SHADERSTAGE_*)
-///     - whether the storage buffer is readonly
+///     - whether the storage buffer is readonly (must be true in vertex shaders)
 ///     - backend specific bindslots:
 ///         - HLSL:
-///             - for storage buffer bindings: `register(t0..31)`
+///             - for readonly storage buffer bindings: `register(t0..31)`
 ///             - for read/write storage buffer bindings: `register(u0..31)`
+///               in compute shaders, and `register(uN..31)` in fragment shaders
+///               where N must be >= the number of color attachments used
+///               in the fragment shader
 ///         - MSL: the buffer attribute `[[buffer(8..23)]]`
 ///         - WGSL: the binding in `@group(1) @binding(0..127)`
 ///         - GL: the binding in `layout(binding=0..sg_limits.max_storage_buffer_bindings_per_stage)`
@@ -3774,7 +4232,7 @@ pub const SamplerDesc = extern struct {
 ///     - backend specific bindslots:
 ///         - HLSL: the sampler register `register(s0..11)`
 ///         - MSL: the sampler attribute `[[sampler(0..11)]]`
-///         - WGSL: the binding in `@group(0) @binding(0..127)`
+///         - WGSL: the binding in `@group(1) @binding(0..127)`
 ///
 /// - reflection information for each texture-sampler pair used by
 ///   the shader:
@@ -4204,15 +4662,15 @@ pub const TraceHooks = extern struct {
     destroy_shader: ?*const fn (Shader, ?*anyopaque) callconv(.c) void = null,
     destroy_pipeline: ?*const fn (Pipeline, ?*anyopaque) callconv(.c) void = null,
     destroy_view: ?*const fn (View, ?*anyopaque) callconv(.c) void = null,
-    update_buffer: ?*const fn (Buffer, [*c]const Range, ?*anyopaque) callconv(.c) void = null,
-    update_image: ?*const fn (Image, [*c]const ImageData, ?*anyopaque) callconv(.c) void = null,
-    append_buffer: ?*const fn (Buffer, [*c]const Range, i32, ?*anyopaque) callconv(.c) void = null,
     write_buffer_transient: ?*const fn ([*c]const WriteBufferDesc, ?*anyopaque) callconv(.c) void = null,
     write_image_transient: ?*const fn ([*c]const WriteImageDesc, ?*anyopaque) callconv(.c) void = null,
     write_buffer_unsealed: ?*const fn ([*c]const WriteBufferDesc, ?*anyopaque) callconv(.c) void = null,
     write_image_unsealed: ?*const fn ([*c]const WriteImageDesc, ?*anyopaque) callconv(.c) void = null,
     seal_buffer: ?*const fn (Buffer, ?*anyopaque) callconv(.c) void = null,
     seal_image: ?*const fn (Image, ?*anyopaque) callconv(.c) void = null,
+    copy_buffer_to_buffer: ?*const fn ([*c]const CopyBufferToBufferDesc, ?*anyopaque) callconv(.c) void = null,
+    copy_buffer_to_image: ?*const fn ([*c]const CopyBufferToImageDesc, ?*anyopaque) callconv(.c) void = null,
+    copy_image_to_image: ?*const fn ([*c]const CopyImageToImageDesc, ?*anyopaque) callconv(.c) void = null,
     begin_pass: ?*const fn ([*c]const Pass, ?*anyopaque) callconv(.c) void = null,
     apply_viewport: ?*const fn (i32, i32, i32, i32, bool, ?*anyopaque) callconv(.c) void = null,
     apply_scissor_rect: ?*const fn (i32, i32, i32, i32, bool, ?*anyopaque) callconv(.c) void = null,
@@ -4289,17 +4747,12 @@ pub const BufferInfo = extern struct {
     slot: SlotInfo = .{},
     num_slots: i32 = 0,
     active_slot: i32 = 0,
-    update_frame_index: u32 = 0,
-    append_frame_index: u32 = 0,
-    append_pos: i32 = 0,
-    append_overflow: bool = false,
 };
 
 pub const ImageInfo = extern struct {
     slot: SlotInfo = .{},
     num_slots: i32 = 0,
     active_slot: i32 = 0,
-    upd_frame_index: u32 = 0,
 };
 
 pub const SamplerInfo = extern struct {
@@ -4369,10 +4822,7 @@ pub const FrameStatsD3d11Bindings = extern struct {
     num_cs_set_shader_resources: u32 = 0,
     num_cs_set_samplers: u32 = 0,
     num_cs_set_unordered_access_views: u32 = 0,
-};
-
-pub const FrameStatsD3d11Uniforms = extern struct {
-    num_update_subresource: u32 = 0,
+    num_om_set_rts_and_uavs: u32 = 0,
 };
 
 pub const FrameStatsD3d11Draw = extern struct {
@@ -4386,8 +4836,9 @@ pub const FrameStatsD3d11 = extern struct {
     pass: FrameStatsD3d11Pass = .{},
     pipeline: FrameStatsD3d11Pipeline = .{},
     bindings: FrameStatsD3d11Bindings = .{},
-    uniforms: FrameStatsD3d11Uniforms = .{},
     draw: FrameStatsD3d11Draw = .{},
+    num_update_subresource: u32 = 0,
+    num_copy_subresource_region: u32 = 0,
     num_map: u32 = 0,
     num_unmap: u32 = 0,
 };
@@ -4480,6 +4931,7 @@ pub const FrameStatsVk = extern struct {
     num_delete_queue_collected: u32 = 0,
     num_cmd_copy_buffer: u32 = 0,
     num_cmd_copy_buffer_to_image: u32 = 0,
+    num_cmd_copy_image: u32 = 0,
     num_cmd_set_descriptor_buffer_offsets: u32 = 0,
     size_descriptor_buffer_writes: u32 = 0,
 };
@@ -4520,19 +4972,19 @@ pub const FrameStats = extern struct {
     num_draw: u32 = 0,
     num_draw_ex: u32 = 0,
     num_dispatch: u32 = 0,
-    num_update_buffer: u32 = 0,
-    num_append_buffer: u32 = 0,
-    num_update_image: u32 = 0,
     num_write_buffer_transient: u32 = 0,
     num_write_image_transient: u32 = 0,
     num_write_buffer_unsealed: u32 = 0,
     num_write_image_unsealed: u32 = 0,
     num_seal_buffer: u32 = 0,
     num_seal_image: u32 = 0,
+    num_copy_buffer_to_buffer: u32 = 0,
+    num_copy_buffer_to_image: u32 = 0,
+    num_copy_image_to_image: u32 = 0,
     size_apply_uniforms: u32 = 0,
-    size_update_buffer: u32 = 0,
-    size_append_buffer: u32 = 0,
-    size_update_image: u32 = 0,
+    size_copy_buffer_to_buffer: u32 = 0,
+    size_copy_buffer_to_image: u32 = 0,
+    size_copy_image_to_image: u32 = 0,
     buffers: FrameResourceStats = .{},
     images: FrameResourceStats = .{},
     samplers: FrameResourceStats = .{},
@@ -4571,6 +5023,7 @@ pub const LogItem = enum(i32) {
     GL_FRAMEBUFFER_STATUS_UNSUPPORTED,
     GL_FRAMEBUFFER_STATUS_INCOMPLETE_MULTISAMPLE,
     GL_FRAMEBUFFER_STATUS_UNKNOWN,
+    GL_APPLE_PIXEL_UNPACK_OFFSET_BUG,
     D3D11_FEATURE_LEVEL_0_DETECTED,
     D3D11_CREATE_BUFFER_FAILED,
     D3D11_CREATE_BUFFER_SRV_FAILED,
@@ -4602,9 +5055,6 @@ pub const LogItem = enum(i32) {
     D3D11_CREATE_RTV_FAILED,
     D3D11_CREATE_DSV_FAILED,
     D3D11_CREATE_UAV_FAILED,
-    D3D11_MAP_FOR_UPDATE_BUFFER_FAILED,
-    D3D11_MAP_FOR_APPEND_BUFFER_FAILED,
-    D3D11_MAP_FOR_UPDATE_IMAGE_FAILED,
     D3D11_MAP_FOR_WRITE_BUFFER_TRANSIENT_FAILED,
     METAL_CREATE_BUFFER_FAILED,
     METAL_TEXTURE_FORMAT_NOT_SUPPORTED,
@@ -4718,11 +5168,27 @@ pub const LogItem = enum(i32) {
     BEGINPASS_ATTACHMENTS_ALIVE,
     DRAW_WITHOUT_BINDINGS,
     WRITE_BUFFER_TRANSIENT_BUFFER_ALIVE,
+    WRITE_BUFFER_TRANSIENT_BUFFER_VALID,
     WRITE_IMAGE_TRANSIENT_IMAGE_ALIVE,
+    WRITE_IMAGE_TRANSIENT_IMAGE_VALID,
     WRITE_BUFFER_UNSEALED_BUFFER_ALIVE,
+    WRITE_BUFFER_UNSEALED_BUFFER_UNSEALED,
     WRITE_IMAGE_UNSEALED_IMAGE_ALIVE,
+    WRITE_IMAGE_UNSEALED_IMAGE_UNSEALED,
     SEAL_BUFFER_ALIVE,
     SEAL_IMAGE_ALIVE,
+    COPY_BUFFER_TO_BUFFER_SRC_ALIVE,
+    COPY_BUFFER_TO_BUFFER_DST_ALIVE,
+    COPY_BUFFER_TO_BUFFER_SRC_VALID,
+    COPY_BUFFER_TO_BUFFER_DST_VALID,
+    COPY_BUFFER_TO_IMAGE_SRC_ALIVE,
+    COPY_BUFFER_TO_IMAGE_DST_ALIVE,
+    COPY_BUFFER_TO_IMAGE_SRC_VALID,
+    COPY_BUFFER_TO_IMAGE_DST_VALID,
+    COPY_IMAGE_TO_IMAGE_SRC_ALIVE,
+    COPY_IMAGE_TO_IMAGE_DST_ALIVE,
+    COPY_IMAGE_TO_IMAGE_SRC_VALID,
+    COPY_IMAGE_TO_IMAGE_DST_VALID,
     SHADERDESC_TOO_MANY_VERTEXSTAGE_TEXTURES,
     SHADERDESC_TOO_MANY_FRAGMENTSTAGE_TEXTURES,
     SHADERDESC_TOO_MANY_COMPUTESTAGE_TEXTURES,
@@ -4736,51 +5202,68 @@ pub const LogItem = enum(i32) {
     SHADERDESC_TOO_MANY_FRAGMENTSTAGE_TEXTURESAMPLERPAIRS,
     SHADERDESC_TOO_MANY_COMPUTESTAGE_TEXTURESAMPLERPAIRS,
     VALIDATE_BUFFERDESC_CANARY,
-    VALIDATE_BUFFERDESC_IMMUTABLE_VS_WRITABLE,
-    VALIDATE_BUFFERDESC_UNSEALED_VS_IMMUTABLE,
-    VALIDATE_BUFFERDESC_SEPARATE_BUFFER_TYPES,
     VALIDATE_BUFFERDESC_EXPECT_NONZERO_SIZE,
+    VALIDATE_BUFFERDESC_STAGING_VS_VERTEXBUFFER,
+    VALIDATE_BUFFERDESC_STAGING_VS_INDEXBUFFER,
+    VALIDATE_BUFFERDESC_STAGING_VS_STORAGEBUFFER,
+    VALIDATE_BUFFERDESC_STAGING_VS_INJECTED,
+    VALIDATE_BUFFERDESC_STAGING_VS_COPYDST,
+    VALIDATE_BUFFERDESC_STAGING_VS_INITIALDATA,
+    VALIDATE_BUFFERDESC_STAGING_COPYSRC,
+    VALIDATE_BUFFERDESC_SEPARATE_BUFFER_TYPES,
+    VALIDATE_BUFFERDESC_WRITEUNSEALED_VS_WRITETRANSIENT,
+    VALIDATE_BUFFERDESC_WRITEUNSEALED_VS_STAGING,
+    VALIDATE_BUFFERDESC_WRITEUNSEALED_VS_INITIALDATA,
+    VALIDATE_BUFFERDESC_WRITETRANSIENT_VS_COPYDST,
+    VALIDATE_BUFFERDESC_WRITETRANSIENT_VS_INITIALDATA,
+    VALIDATE_BUFFERDESC_WRITETRANSIENT_VS_INJECTED,
     VALIDATE_BUFFERDESC_EXPECT_MATCHING_DATA_SIZE,
     VALIDATE_BUFFERDESC_EXPECT_ZERO_DATA_SIZE,
-    VALIDATE_BUFFERDESC_EXPECT_NO_DATA,
     VALIDATE_BUFFERDESC_EXPECT_DATA,
     VALIDATE_BUFFERDESC_STORAGEBUFFER_SUPPORTED,
     VALIDATE_BUFFERDESC_STORAGEBUFFER_SIZE_MULTIPLE_4,
-    VALIDATE_IMAGEDATA_NODATA,
-    VALIDATE_IMAGEDATA_DATA_SIZE,
+    VALIDATE_IMAGEDESC_DATA_SIZE,
     VALIDATE_IMAGEDESC_CANARY,
-    VALIDATE_IMAGEDESC_IMMUTABLE_VS_WRITABLE,
-    VALIDATE_IMAGEDESC_WRITE_UNSEALED_VS_IMMUTABLE,
-    VALIDATE_IMAGEDESC_WRITE_UNSEALED_VS_ATTACHMENT,
-    VALIDATE_IMAGEDESC_WRITE_TRANSIENT_VS_ATTACHMENT,
-    VALIDATE_IMAGEDESC_DYNAMIC_UPDATE_VS_ATTACHMENT,
-    VALIDATE_IMAGEDESC_ATTACHMENT_COLOR_DEPTH_STENCIL,
+    VALIDATE_IMAGEDESC_ANY_ATTACHMENT_VS_COPYDST,
+    VALIDATE_IMAGEDESC_ANY_ATTACHMENT_VS_INITIALDATA,
+    VALIDATE_IMAGEDESC_ANY_ATTACHMENT_VS_WRITETRANSIENT,
+    VALIDATE_IMAGEDESC_ANY_ATTACHMENT_VS_WRITEUNSEALED,
+    VALIDATE_IMAGEDESC_COLOR_ATTACHMENT_PIXELFORMAT,
+    VALIDATE_IMAGEDESC_COLOR_ATTACHMENT_VS_DEPTHSTENCIL_ATTACHMENT,
+    VALIDATE_IMAGEDESC_RESOLVE_ATTACHMENT_EXPECT_NO_MSAA,
+    VALIDATE_IMAGEDESC_RESOLVE_ATTACHMENT_VS_DEPTHSTENCIL_ATTACHMENT,
+    VALIDATE_IMAGEDESC_DEPTHFORMAT_VS_INITIALDATA,
+    VALIDATE_IMAGEDESC_DEPTHFORMAT_VS_WRITEUNSEALED,
+    VALIDATE_IMAGEDESC_DEPTHFORMAT_3D_IMAGE,
+    VALIDATE_IMAGEDESC_DEPTHFORMAT_ATTACHMENT_OR_COPYDST,
+    VALIDATE_IMAGEDESC_DEPTHSTENCIL_ATTACHMENT_PIXELFORMAT,
+    VALIDATE_IMAGEDESC_DEPTHSTENCIL_ATTACHMENT_VS_STORAGEIMAGE,
+    VALIDATE_IMAGEDESC_STORAGEIMAGE_VS_WRITETRANSIENT,
+    VALIDATE_IMAGEDESC_WRITETRANSIENT_VS_COPYDST,
+    VALIDATE_IMAGEDESC_WRITETRANSIENT_VS_INITIALDATA,
+    VALIDATE_IMAGEDESC_WRITETRANSIENT_VS_INJECTED,
+    VALIDATE_IMAGEDESC_WRITEUNSEALED_VS_INITIALDATA,
+    VALIDATE_IMAGEDESC_WRITEUNSEALED_VS_WRITETRANSIENT,
+    VALIDATE_IMAGEDESC_INITIAL_DATA_REQUIRED,
+    VALIDATE_IMAGEDESC_INJECTED_EXPECT_NO_DATA,
+    VALIDATE_IMAGEDESC_NO_DATA_BUT_SIZE_SET,
     VALIDATE_IMAGEDESC_IMAGETYPE_2D_NUMSLICES,
     VALIDATE_IMAGEDESC_IMAGETYPE_CUBE_NUMSLICES,
     VALIDATE_IMAGEDESC_IMAGETYPE_ARRAY_NUMSLICES,
     VALIDATE_IMAGEDESC_IMAGETYPE_3D_NUMSLICES,
-    VALIDATE_IMAGEDESC_NUMSLICES,
     VALIDATE_IMAGEDESC_WIDTH,
     VALIDATE_IMAGEDESC_HEIGHT,
-    VALIDATE_IMAGEDESC_NONRT_PIXELFORMAT,
+    VALIDATE_IMAGEDESC_NUM_MIPMAPS,
     VALIDATE_IMAGEDESC_MSAA_BUT_NO_ATTACHMENT,
-    VALIDATE_IMAGEDESC_DEPTH_3D_IMAGE,
-    VALIDATE_IMAGEDESC_ATTACHMENT_EXPECT_IMMUTABLE,
-    VALIDATE_IMAGEDESC_ATTACHMENT_EXPECT_NO_DATA,
     VALIDATE_IMAGEDESC_ATTACHMENT_PIXELFORMAT,
-    VALIDATE_IMAGEDESC_ATTACHMENT_RESOLVE_EXPECT_NO_MSAA,
+    VALIDATE_IMAGEDESC_ATTACHMENT_MSAA_VS_COPY,
     VALIDATE_IMAGEDESC_ATTACHMENT_NO_MSAA_SUPPORT,
     VALIDATE_IMAGEDESC_ATTACHMENT_MSAA_NUM_MIPMAPS,
     VALIDATE_IMAGEDESC_ATTACHMENT_MSAA_3D_IMAGE,
     VALIDATE_IMAGEDESC_ATTACHMENT_MSAA_CUBE_IMAGE,
     VALIDATE_IMAGEDESC_ATTACHMENT_MSAA_ARRAY_IMAGE,
-    VALIDATE_IMAGEDESC_STORAGEIMAGE_EXPECT_IMMUTABLE,
-    VALIDATE_IMAGEDESC_STORAGEIMAGE_EXPECT_NO_DATA,
     VALIDATE_IMAGEDESC_STORAGEIMAGE_PIXELFORMAT,
     VALIDATE_IMAGEDESC_STORAGEIMAGE_EXPECT_NO_MSAA,
-    VALIDATE_IMAGEDESC_INJECTED_NO_DATA,
-    VALIDATE_IMAGEDESC_WRITABLE_NO_DATA,
-    VALIDATE_IMAGEDESC_COMPRESSED_IMMUTABLE,
     VALIDATE_SAMPLERDESC_CANARY,
     VALIDATE_SAMPLERDESC_ANISTROPIC_REQUIRES_LINEAR_FILTERING,
     VALIDATE_SHADERDESC_CANARY,
@@ -4805,6 +5288,7 @@ pub const LogItem = enum(i32) {
     VALIDATE_SHADERDESC_UNIFORMBLOCK_SIZE_MISMATCH,
     VALIDATE_SHADERDESC_UNIFORMBLOCK_ARRAY_COUNT,
     VALIDATE_SHADERDESC_UNIFORMBLOCK_STD140_ARRAY_TYPE,
+    VALIDATE_SHADERDESC_VIEW_STORAGEBUFFER_VERTEXSHADER_READWRITE,
     VALIDATE_SHADERDESC_VIEW_STORAGEBUFFER_METAL_BUFFER_SLOT_COLLISION,
     VALIDATE_SHADERDESC_VIEW_STORAGEBUFFER_HLSL_REGISTER_T_COLLISION,
     VALIDATE_SHADERDESC_VIEW_STORAGEBUFFER_HLSL_REGISTER_U_COLLISION,
@@ -4846,6 +5330,8 @@ pub const LogItem = enum(i32) {
     VALIDATE_PIPELINEDESC_LAYOUT_STRIDE4,
     VALIDATE_PIPELINEDESC_ATTR_SEMANTICS,
     VALIDATE_PIPELINEDESC_SHADER_READONLY_STORAGEBUFFERS,
+    VALIDATE_PIPELINEDESC_SHADER_HLSL_REGISTER_U_VS_COLOR_COUNT,
+    VALIDATE_PIPELINEDESC_SHADER_HLSL_REGISTER_U_LIMIT,
     VALIDATE_PIPELINEDESC_BLENDOP_MINMAX_REQUIRES_BLENDFACTOR_ONE,
     VALIDATE_PIPELINEDESC_DUAL_SOURCE_BLENDING_NOT_SUPPORTED,
     VALIDATE_PIPELINEDESC_DEPTH_FORMAT_NONE_BUT_DEPTH_WRITE_ENABLED,
@@ -4875,10 +5361,6 @@ pub const LogItem = enum(i32) {
     VALIDATE_VIEWDESC_TEXTURE_CUBEMAP_SLICES,
     VALIDATE_VIEWDESC_TEXTURE_ARRAY_SLICES,
     VALIDATE_VIEWDESC_TEXTURE_3D_SLICES,
-    VALIDATE_VIEWDESC_STORAGEIMAGE_PIXELFORMAT,
-    VALIDATE_VIEWDESC_COLORATTACHMENT_PIXELFORMAT,
-    VALIDATE_VIEWDESC_DEPTHSTENCILATTACHMENT_PIXELFORMAT,
-    VALIDATE_VIEWDESC_RESOLVEATTACHMENT_SAMPLECOUNT,
     VALIDATE_BEGINPASS_CANARY,
     VALIDATE_BEGINPASS_COMPUTEPASS_EXPECT_NO_ATTACHMENTS,
     VALIDATE_BEGINPASS_SWAPCHAIN_EXPECT_WIDTH,
@@ -4941,7 +5423,6 @@ pub const LogItem = enum(i32) {
     VALIDATE_BEGINPASS_RESOLVEATTACHMENTVIEW_IMAGE_ALIVE,
     VALIDATE_BEGINPASS_RESOLVEATTACHMENTVIEW_IMAGE_VALID,
     VALIDATE_BEGINPASS_RESOLVEATTACHMENTVIEW_SIZES,
-    VALIDATE_BEGINPASS_DEPTHSTENCILATTACHMENTVIEWS_CONTINUOUS,
     VALIDATE_BEGINPASS_DEPTHSTENCILATTACHMENTVIEW_ALIVE,
     VALIDATE_BEGINPASS_DEPTHSTENCILATTACHMENTVIEW_VALID,
     VALIDATE_BEGINPASS_DEPTHSTENCILATTACHMENTVIEW_TYPE,
@@ -4985,23 +5466,25 @@ pub const LogItem = enum(i32) {
     VALIDATE_ABND_EXPECTED_VBUF,
     VALIDATE_ABND_VBUF_ALIVE,
     VALIDATE_ABND_VBUF_USAGE,
-    VALIDATE_ABND_VBUF_OVERFLOW,
+    VALIDATE_ABND_VBUF_VS_SBVIEW_READWRITE,
     VALIDATE_ABND_EXPECTED_NO_IBUF,
     VALIDATE_ABND_EXPECTED_IBUF,
     VALIDATE_ABND_IBUF_ALIVE,
     VALIDATE_ABND_IBUF_USAGE,
-    VALIDATE_ABND_IBUF_OVERFLOW,
+    VALIDATE_ABND_IBUF_VS_SBVIEW_READWRITE,
     VALIDATE_ABND_EXPECTED_VIEW_BINDING,
     VALIDATE_ABND_VIEW_ALIVE,
     VALIDATE_ABND_EXPECT_TEXVIEW,
     VALIDATE_ABND_EXPECT_SBVIEW,
+    VALIDATE_ABND_SBVIEW_READWRITE_VS_WRITETRANSIENT,
+    VALIDATE_ABND_SBVIEW_READONLY_VS_READWRITE,
+    VALIDATE_ABND_SBVIEW_READWRITE_VS_READ,
     VALIDATE_ABND_EXPECT_SIMGVIEW,
     VALIDATE_ABND_TEXVIEW_IMAGETYPE_MISMATCH,
     VALIDATE_ABND_TEXVIEW_EXPECTED_MULTISAMPLED_IMAGE,
     VALIDATE_ABND_TEXVIEW_EXPECTED_NON_MULTISAMPLED_IMAGE,
     VALIDATE_ABND_TEXVIEW_EXPECTED_FILTERABLE_IMAGE,
     VALIDATE_ABND_TEXVIEW_EXPECTED_DEPTH_IMAGE,
-    VALIDATE_ABND_SBVIEW_READWRITE_IMMUTABLE,
     VALIDATE_ABND_SIMGVIEW_COMPUTE_PASS_EXPECTED,
     VALIDATE_ABND_SIMGVIEW_IMAGETYPE_MISMATCH,
     VALIDATE_ABND_SIMGVIEW_ACCESSFORMAT,
@@ -5043,22 +5526,12 @@ pub const LogItem = enum(i32) {
     VALIDATE_DISPATCH_NUMGROUPSX,
     VALIDATE_DISPATCH_NUMGROUPSY,
     VALIDATE_DISPATCH_NUMGROUPSZ,
-    VALIDATE_DISPATCH_REQUIRED_BINDINGS_OR_UNIFORMS_MISSING,
     VALIDATE_DISPATCH_WRITE_BUFFER_TRANSIENT_MISSING,
     VALIDATE_DISPATCH_WRITE_IMAGE_TRANSIENT_MISSING,
-    VALIDATE_UPDATEBUF_USAGE,
-    VALIDATE_UPDATEBUF_SIZE,
-    VALIDATE_UPDATEBUF_ONCE,
-    VALIDATE_UPDATEBUF_APPEND,
-    VALIDATE_APPENDBUF_USAGE,
-    VALIDATE_APPENDBUF_SIZE,
-    VALIDATE_APPENDBUF_UPDATE,
-    VALIDATE_UPDIMG_USAGE,
-    VALIDATE_UPDIMG_ONCE,
     VALIDATE_WRITEBUFFERUNSEALED_USAGE,
-    VALIDATE_WRITEBUFFERUNSEALED_RESOURCESTATE,
     VALIDATE_WRITEBUFFERTRANSIENT_USAGE,
     VALIDATE_WRITEBUFFERTRANSIENT_WRITE_BEFORE_BIND,
+    VALIDATE_WRITEBUFFERTRANSIENT_WRITE_BEFORE_COPY,
     VALIDATE_WRITEBUFFERTRANSIENT_DST_OFFSET_ALIGNMENT,
     VALIDATE_WRITEBUFFER_SRC_DATA_POINTER,
     VALIDATE_WRITEBUFFER_SRC_DATA_SIZE,
@@ -5066,13 +5539,15 @@ pub const LogItem = enum(i32) {
     VALIDATE_WRITEBUFFER_WRITE_OVERFLOW,
     VALIDATE_WRITEBUFFER_READ_OVERFLOW,
     VALIDATE_WRITEIMAGEUNSEALED_USAGE,
-    VALIDATE_WRITEIMAGEUNSEALED_RESOURCESTATE,
     VALIDATE_WRITEIMAGETRANSIENT_USAGE,
     VALIDATE_WRITEIMAGETRANSIENT_WRITE_BEFORE_BIND,
+    VALIDATE_WRITEIMAGETRANSIENT_WRITE_BEFORE_COPY,
     VALIDATE_WRITEIMAGE_SRC_DATA_POINTER,
     VALIDATE_WRITEIMAGE_SRC_DATA_SIZE,
     VALIDATE_WRITEIMAGE_BYTESPERROW,
     VALIDATE_WRITEIMAGE_BYTESPERSLICE,
+    VALIDATE_WRITEIMAGE_BYTESPERROW_TOO_SMALL,
+    VALIDATE_WRITEIMAGE_BYTESPERSLICE_TOO_SMALL,
     VALIDATE_WRITEIMAGE_MIPLEVEL,
     VALIDATE_WRITEIMAGE_WIDTH,
     VALIDATE_WRITEIMAGE_HEIGHT,
@@ -5084,8 +5559,91 @@ pub const LogItem = enum(i32) {
     VALIDATE_WRITEIMAGE_WRITE_WIDTH_OVERFLOW,
     VALIDATE_WRITEIMAGE_WRITE_HEIGHT_OVERFLOW,
     VALIDATE_WRITEIMAGE_WRITE_NUMSLICES_OVERFLOW,
+    VALIDATE_WRITEIMAGE_DST_X_ALIGNMENT,
+    VALIDATE_WRITEIMAGE_DST_Y_ALIGNMENT,
+    VALIDATE_WRITEIMAGE_WIDTH_MULTIPLE,
+    VALIDATE_WRITEIMAGE_HEIGHT_MULTIPLE,
     VALIDATE_SEALBUFFER_RESOURCESTATE,
     VALIDATE_SEALIMAGE_RESOURCESTATE,
+    VALIDATE_COPYBUFFERTOBUFFER_INSIDE_PASS,
+    VALIDATE_COPYBUFFERTOBUFFER_SRC_VS_DST_BUFFER,
+    VALIDATE_COPYBUFFERTOBUFFER_COPY_SRC,
+    VALIDATE_COPYBUFFERTOBUFFER_COPY_DST,
+    VALIDATE_COPYBUFFERTOBUFFER_ZERO_SIZE,
+    VALIDATE_COPYBUFFERTOBUFFER_SRC_OFFSET_ALIGNMENT,
+    VALIDATE_COPYBUFFERTOBUFFER_DST_OFFSET_ALIGNMENT,
+    VALIDATE_COPYBUFFERTOBUFFER_SRC_OVERFLOW,
+    VALIDATE_COPYBUFFERTOBUFFER_DST_OVERFLOW,
+    VALIDATE_COPYBUFFERTOBUFFER_WEBGL2_INDEX_BUFFER,
+    VALIDATE_COPYBUFFERTOBUFFER_SRC_TRANSIENT_MISSING,
+    VALIDATE_COPYBUFFERTOIMAGE_DEPTH_FORMAT_NOT_ALLOWED,
+    VALIDATE_COPYBUFFERTOIMAGE_WEBGL2_INDEX_BUFFER,
+    VALIDATE_COPYBUFFERTOIMAGE_BYTESPERROW_TOO_SMALL,
+    VALIDATE_COPYBUFFERTOIMAGE_BYTESPERSLICE_TOO_SMALL,
+    VALIDATE_COPYBUFFERTOIMAGE_SRC_STAGING_INDEX_BUFFER,
+    VALIDATE_COPYBUFFERTOIMAGE_SRC_STAGING_BUFFER,
+    VALIDATE_COPYBUFFERTOIMAGE_INSIDE_PASS,
+    VALIDATE_COPYBUFFERTOIMAGE_COPY_SRC,
+    VALIDATE_COPYBUFFERTOIMAGE_COPY_DST,
+    VALIDATE_COPYBUFFERTOIMAGE_SRC_OFFSET_ALIGNMENT,
+    VALIDATE_COPYBUFFERTOIMAGE_BYTESPERROW_MULTIPLE_BLOCKSIZE,
+    VALIDATE_COPYBUFFERTOIMAGE_BYTESPERROW_MULTIPLE_256,
+    VALIDATE_COPYBUFFERTOIMAGE_BYTESPERSLICE,
+    VALIDATE_COPYBUFFERTOIMAGE_SRC_OVERFLOW,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_MIPLEVEL,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_WIDTH,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_HEIGHT,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_WIDTH_MULTIPLE,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_HEIGHT_MULTIPLE,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_NUMSLICES,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_X_RANGE,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_Y_RANGE,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_X_ALIGNMENT,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_Y_ALIGNMENT,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_SLICE_RANGE,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_WIDTH_OVERFLOW,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_HEIGHT_OVERFLOW,
+    VALIDATE_COPYBUFFERTOIMAGE_DST_NUMSLICES_OVERFLOW,
+    VALIDATE_COPYBUFFERTOIMAGE_SRC_TRANSIENT_MISSING,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_VS_DST_IMAGE,
+    VALIDATE_COPYIMAGETOIMAGE_INSIDE_PASS,
+    VALIDATE_COPYIMAGETOIMAGE_COPY_SRC,
+    VALIDATE_COPYIMAGETOIMAGE_COPY_DST,
+    VALIDATE_COPYIMAGETOIMAGE_3D_VS_OTHER,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_VS_DST_FORMAT,
+    VALIDATE_COPYIMAGETOIMAGE_RENDERABLE,
+    VALIDATE_COPYIMAGETOIMAGE_MSAA,
+    VALIDATE_COPYIMAGETOIMAGE_WHOLE_MIPLEVEL,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_VS_DST_SIZE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_MIPLEVEL,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_WIDTH,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_HEIGHT,
+    VALIDATE_COPYIMAGETOIMAGE_DST_MIPLEVEL,
+    VALIDATE_COPYIMAGETOIMAGE_DST_WIDTH,
+    VALIDATE_COPYIMAGETOIMAGE_DST_HEIGHT,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_WIDTH_MULTIPLE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_HEIGHT_MULTIPLE,
+    VALIDATE_COPYIMAGETOIMAGE_DST_WIDTH_MULTIPLE,
+    VALIDATE_COPYIMAGETOIMAGE_DST_HEIGHT_MULTIPLE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_NUMSLICES,
+    VALIDATE_COPYIMAGETOIMAGE_DST_NUMSLICES,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_X_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_DST_X_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_Y_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_DST_Y_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_X_ALIGNMENT,
+    VALIDATE_COPYIMAGETOIMAGE_DST_X_ALIGNMENT,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_Y_ALIGNMENT,
+    VALIDATE_COPYIMAGETOIMAGE_DST_Y_ALIGNMENT,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_SLICE_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_DST_SLICE_RANGE,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_WIDTH_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_DST_WIDTH_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_HEIGHT_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_DST_HEIGHT_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_NUMSLICES_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_DST_NUMSLICES_OVERFLOW,
+    VALIDATE_COPYIMAGETOIMAGE_SRC_TRANSIENT_MISSING,
     VALIDATION_FAILED,
 };
 
@@ -5178,10 +5736,9 @@ pub const LogItem = enum(i32) {
 /// Vulkan specific:
 ///     .vulkan.copy_staging_buffer_size
 ///         Size of the staging buffer in bytes for uploading the initial
-///         content of buffers and images, and for updating
-///         .usage.dynamic_update resources. The default is 4 MB,
-///         bigger resource updates are split into multiple chunks
-///         of the staging buffer size
+///         content of buffers and images and for write-unsealed writes.
+///         The default is 4 MB, bigger resource updates are split into
+///         multiple chunks of the staging buffer size
 ///     .vulkan.transient_staging_buffer_size
 ///         Size of the staging buffer in bytes for updating .usage.write_transient
 ///         resources. The default is 16 MB. The size must be big enough
@@ -5566,36 +6123,22 @@ pub fn sealImage(img: Image) void {
     sg_seal_image(img);
 }
 
-/// update functions (will be deprecated by new resource update functions)
-extern fn sg_update_buffer(Buffer, [*c]const Range) void;
+extern fn sg_copy_buffer_to_buffer([*c]const CopyBufferToBufferDesc) void;
 
-/// update functions (will be deprecated by new resource update functions)
-pub fn updateBuffer(buf: Buffer, data: Range) void {
-    sg_update_buffer(buf, &data);
+pub fn copyBufferToBuffer(desc: CopyBufferToBufferDesc) void {
+    sg_copy_buffer_to_buffer(&desc);
 }
 
-extern fn sg_update_image(Image, [*c]const ImageData) void;
+extern fn sg_copy_buffer_to_image([*c]const CopyBufferToImageDesc) void;
 
-pub fn updateImage(img: Image, data: ImageData) void {
-    sg_update_image(img, &data);
+pub fn copyBufferToImage(desc: CopyBufferToImageDesc) void {
+    sg_copy_buffer_to_image(&desc);
 }
 
-extern fn sg_append_buffer(Buffer, [*c]const Range) i32;
+extern fn sg_copy_image_to_image([*c]const CopyImageToImageDesc) void;
 
-pub fn appendBuffer(buf: Buffer, data: Range) i32 {
-    return sg_append_buffer(buf, &data);
-}
-
-extern fn sg_query_buffer_overflow(Buffer) bool;
-
-pub fn queryBufferOverflow(buf: Buffer) bool {
-    return sg_query_buffer_overflow(buf);
-}
-
-extern fn sg_query_buffer_will_overflow(Buffer, usize) bool;
-
-pub fn queryBufferWillOverflow(buf: Buffer, size: usize) bool {
-    return sg_query_buffer_will_overflow(buf, size);
+pub fn copyImageToImage(desc: CopyImageToImageDesc) void {
+    sg_copy_image_to_image(&desc);
 }
 
 /// getting information
@@ -5640,6 +6183,12 @@ extern fn sg_query_surface_pitch(PixelFormat, i32, i32, i32) i32;
 
 pub fn querySurfacePitch(fmt: PixelFormat, width: i32, height: i32, row_align_bytes: i32) i32 {
     return sg_query_surface_pitch(fmt, width, height, row_align_bytes);
+}
+
+extern fn sg_query_pass_state() PassState;
+
+pub fn queryPassState() PassState {
+    return sg_query_pass_state();
 }
 
 /// get current state of a resource (INITIAL, ALLOC, VALID, FAILED, INVALID)

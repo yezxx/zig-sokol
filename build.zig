@@ -136,7 +136,7 @@ pub fn resolveSokolBackend(backend: SokolBackend, target: std.Target) SokolBacke
 // build the sokol C headers into a static library
 pub const LibSokolOptions = struct {
     target: Build.ResolvedTarget,
-    optimize: OptimizeMode,
+    optimize: ?OptimizeMode,
     backend: SokolBackend = .auto,
     use_egl: bool = false,
     use_x11: bool = true,
@@ -205,7 +205,7 @@ pub fn buildLibSokol(b: *Build, options: LibSokolOptions) !*Build.Step.Compile {
 
     // resolve .auto backend into specific backend by platform
     var cflags_buf: [64][]const u8 = undefined;
-    var cflags = std.ArrayListUnmanaged([]const u8).initBuffer(&cflags_buf);
+    var cflags = std.ArrayList([]const u8).initBuffer(&cflags_buf);
 
     try cflags.appendBounded("-DIMPL");
     if (options.with_tracing) {
@@ -257,6 +257,7 @@ pub fn buildLibSokol(b: *Build, options: LibSokolOptions) !*Build.Step.Compile {
             mod.linkSystemLibrary("GLESv3", .{});
             mod.linkSystemLibrary("EGL", .{});
             mod.linkSystemLibrary("android", .{});
+            mod.linkSystemLibrary("aaudio", .{});
             mod.linkSystemLibrary("log", .{});
         }
     } else if (isPlatform(mod_target, .linux)) {
@@ -265,9 +266,12 @@ pub fn buildLibSokol(b: *Build, options: LibSokolOptions) !*Build.Step.Compile {
         if (!options.use_wayland) try cflags.appendBounded("-DSOKOL_DISABLE_WAYLAND");
         const link_egl = options.use_egl or options.use_wayland;
         if (link_system_libs) {
-            mod.linkSystemLibrary("asound", .{});
+            mod.linkSystemLibrary("pulse-simple", .{});
+            mod.linkSystemLibrary("pulse", .{});
             if (.vulkan == backend) {
                 mod.linkSystemLibrary("vulkan", .{});
+            } else if (.gles3 == backend) {
+                mod.linkSystemLibrary("GLESv2", .{});
             } else {
                 mod.linkSystemLibrary("GL", .{});
             }
@@ -354,7 +358,7 @@ fn addRunFile(b: *Build, p: Build.LazyPath) *Build.Step.Run {
     }
 }
 
-fn isOptimizeModeSmall(opt: OptimizeMode) bool {
+fn isOptimizeModeSmall(opt: ?OptimizeMode) bool {
     if (builtin.zig_version.minor <= 16) {
         return opt == .ReleaseSmall;
     } else {
@@ -362,7 +366,7 @@ fn isOptimizeModeSmall(opt: OptimizeMode) bool {
     }
 }
 
-fn isOptimizeModeDebug(opt: OptimizeMode) bool {
+fn isOptimizeModeDebug(opt: ?OptimizeMode) bool {
     if (builtin.zig_version.minor <= 16) {
         return opt == .Debug;
     } else {
@@ -376,7 +380,7 @@ fn isOptimizeModeDebug(opt: OptimizeMode) bool {
 // NOTE: ideally this would go into a separate emsdk-zig package
 pub const EmLinkOptions = struct {
     target: Build.ResolvedTarget,
-    optimize: OptimizeMode,
+    optimize: ?OptimizeMode,
     lib_main: *Build.Step.Compile, // the actual Zig code must be compiled to a static link library
     emsdk: *Build.Dependency,
     release_use_closure: bool = true,
@@ -540,7 +544,7 @@ const Example = struct {
 
 const ExampleOptions = struct {
     target: Build.ResolvedTarget,
-    optimize: OptimizeMode,
+    optimize: ?OptimizeMode,
     backend: SokolBackend,
     mod_sokol: *Build.Module,
     emsdk: *Build.Dependency,
